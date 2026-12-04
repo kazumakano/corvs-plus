@@ -52,8 +52,9 @@ class RotaryPositionalEmbeddings(modules.RotaryPositionalEmbeddings):
 
         seq_len = x.size(1)
 
-        if self.cache.shape[0] < seq_len:
-            self.build_rope_cache(max_seq_len=seq_len)
+        max_pos = seq_len if input_pos is None else input_pos.max().item() + 1
+        if self.cache.shape[0] < max_pos:
+            self.build_rope_cache(max_seq_len=max_pos)
 
         rope_cache = self.cache[:seq_len] if input_pos is None else self.cache[input_pos]
 
@@ -165,6 +166,14 @@ class RotaryPositionalEmbeddings(modules.RotaryPositionalEmbeddings):
             else:
                 raise RuntimeError(f"attn_mask's dimension {attn_mask.dim()} is not supported")
 
+        # apply RoPE
+        q: torch.FloatTensor = einops.rearrange(q, "s b (nh hd) -> b s nh hd", nh=num_heads)
+        q = self(q)
+        q = einops.rearrange(q, "b s nh hd -> s b (nh hd)").contiguous()
+        k: torch.FloatTensor = einops.rearrange(k, "s b (nh hd) -> b s nh hd", nh=num_heads)
+        k = self(k)
+        k = einops.rearrange(k, "b s nh hd -> s b (nh hd)").contiguous()
+
         if bias_k is not None and bias_v is not None:
             assert static_k is None, "bias cannot be added to static key."
             assert static_v is None, "bias cannot be added to static value."
@@ -191,14 +200,6 @@ class RotaryPositionalEmbeddings(modules.RotaryPositionalEmbeddings):
             assert static_v.size(0) == bsz * num_heads, f"expecting static_v.size(0) of {bsz * num_heads}, but got {static_v.size(0)}"
             assert static_v.size(2) == head_dim, f"expecting static_v.size(2) of {head_dim}, but got {static_v.size(2)}"
             v = static_v
-
-        # apply RoPE
-        q = einops.rearrange(q, "(b nh) s hd -> b s nh hd", b=bsz, nh=num_heads)
-        q = self(q)
-        q = einops.rearrange(q, "b s nh hd -> (b nh) s hd")
-        k = einops.rearrange(k, "(b nh) s hd -> b s nh hd", b=bsz, nh=num_heads)
-        k = self(k)
-        k = einops.rearrange(k, "b s nh hd -> (b nh) s hd")
 
         if add_zero_attn:
             zero_attn_shape = bsz * num_heads, 1, head_dim
